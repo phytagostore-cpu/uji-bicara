@@ -55,15 +55,17 @@ dialog{border:1px solid var(--border);border-radius:20px;background:var(--surfac
 <section id="home" hidden>
   <p class="sm" id="streak"></p>
   <h1>Latihan hari ini</h1>
-  <button class="wide card" id="lesson"><b>Memesan minuman</b><br><span class="sm">Meminta dengan sopan, sekitar 5 menit</span></button>
-  <p class="sm">Pelajaran lain menyusul setelah pelajaran pertama ini terbukti enak dipakai.</p>
+  <button class="wide card" id="lesson" data-lesson="drink"><b>Memesan minuman</b><br><span class="sm">Meminta dengan sopan</span></button>
+  <button class="wide card" data-lesson="intro"><b>Perkenalan diri</b><br><span class="sm">Menyebut nama, asal, dan kegemaran</span></button>
+  <button class="wide card" data-lesson="way"><b>Menanyakan arah</b><br><span class="sm">Bertanya jalan dan memahami jawabannya</span></button>
+  <button class="wide card" data-lesson="chat"><b>Obrolan santai dengan rekan</b><br><span class="sm">Menceritakan akhir pekan</span></button>
   <button class="quiet" id="opensettings">Pengaturan</button>
 </section>
 
 <section id="talk" hidden>
   <button class="quiet" id="leave">Keluar</button>
-  <h2>Memesan minuman</h2>
-  <div class="card">Pola: <b>I'd like ..., please.</b> Dipakai untuk meminta dengan sopan.</div>
+  <h2 id="title"></h2>
+  <div class="card">Pola: <b id="pattern"></b> <span id="usage"></span></div>
   <div id="log" aria-live="polite"></div>
   <p class="sm" id="hint" hidden></p>
   <div class="dock">
@@ -114,7 +116,20 @@ const store = {
 };
 const history_ = () => { try { const a = JSON.parse(store.get('tb.sessions') || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
 const today = (d = new Date()) => d.toLocaleDateString('en-CA', {timeZone:'Asia/Jakarta'});
-const OPENING = {en:'Hi there! What can I get for you?', id:'Hai! Mau pesan apa?', hint:"I'd like an iced tea, please."};
+const LESSONS = {
+  drink:{title:'Memesan minuman', pattern:"I'd like ..., please.", usage:'Dipakai untuk meminta dengan sopan.',
+    en:'Hi there! What can I get for you?', id:'Hai! Mau pesan apa?', hint:"I'd like an iced tea, please.",
+    role:'You serve at a drink counter and the learner is the customer.', end:'After the order is complete, wrap up warmly.'},
+  intro:{title:'Perkenalan diri', pattern:"I'm ... and I'm from ...", usage:'Boleh pakai nama dan kota karangan.',
+    en:"Hi! I don't think we've met. I'm Sam. What's your name?", id:'Hai! Sepertinya kita belum kenal. Saya Sam. Siapa nama Anda?', hint:"I'm Budi. Nice to meet you.",
+    role:'You are Sam, meeting the learner for the first time at a community event. Talk about names, home town and hobbies.', end:'After a few exchanges, say it was nice to meet them.'},
+  way:{title:'Menanyakan arah', pattern:'Excuse me, how do I get to ...?', usage:'Dipakai untuk bertanya jalan dengan sopan.',
+    en:'Hello! You look a bit lost. Can I help you?', id:'Halo! Anda terlihat agak bingung. Bisa saya bantu?', hint:'Excuse me, how do I get to the train station?',
+    role:'You are a friendly local on a street and the learner is a visitor asking the way. Invent simple directions.', end:'Once the learner understands the way, wish them a good trip.'},
+  chat:{title:'Obrolan santai dengan rekan', pattern:'I ... last weekend.', usage:'Pakai bentuk lampau untuk menceritakan yang sudah terjadi.',
+    en:'Hey! How was your weekend?', id:'Hai! Bagaimana akhir pekanmu?', hint:'It was nice. I stayed home with my family.',
+    role:'You are a colleague chatting during a break about the weekend, food and hobbies. Never ask about work matters.', end:'After a few exchanges, say the break is over and wrap up.'}
+};
 
 let session = null, recorder = null, stream = null, timer = 0, recStart = 0, pending = null, busy = false, abort = null, wake = null;
 
@@ -236,10 +251,10 @@ const SCHEMA = {type:'OBJECT', required:['heard','corrected','reply_en','reply_i
     kind:{type:'STRING', enum:['grammar','vocabulary','phrasing','sound']}, original:S, suggestion:S, explain_id:S}}}
 }};
 const LEVELS = {pemula:'a beginner: use very short sentences and the most common words', menengah:'intermediate: use short natural sentences', mahir:'advanced: speak naturally'};
-function system(){
+function system(l){
   return `You are a friendly English tutor for an Indonesian learner who is ${LEVELS[level]}.
-Role play: you serve at a drink counter and the learner is the customer. Lesson pattern: "I'd like ..., please." You already said: "${OPENING.en}"
-Stay in the scene and ask one thing at a time. After the order is complete, wrap up warmly.
+Role play: ${l.role} Lesson pattern: "${l.pattern}" You already said: "${l.en}"
+Stay in the scene and ask one thing at a time. ${l.end}
 "heard": verbatim transcript of the learner's latest turn. Keep every mistake. Never fix it here.
 "corrected": the whole latest turn rewritten in correct English, fixing only the mistakes and keeping the meaning; identical to "heard" if there are none.
 "reply_en": at most 2 short sentences. "reply_id": the same in Indonesian.
@@ -262,7 +277,7 @@ async function ask(input, s){
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method:'POST', signal:mine.signal,
       headers:{'Content-Type':'application/json', 'x-goog-api-key':store.get('ujiKey')},
-      body:JSON.stringify({systemInstruction:{parts:[{text:system()}]}, contents:[...past, {role:'user', parts:[part]}],
+      body:JSON.stringify({systemInstruction:{parts:[{text:system(LESSONS[s.lesson])}]}, contents:[...past, {role:'user', parts:[part]}],
         generationConfig:{responseMimeType:'application/json', responseSchema:SCHEMA}})
     });
     const body = await res.json().catch(() => ({}));
@@ -279,7 +294,7 @@ function save(){
   const s = session;
   if (!s || !s.turns.length) return;
   const all = history_().filter(x => x.id !== s.id);
-  all.push({id:s.id, date:s.date, seconds:Math.round(s.seconds), turns:s.turns});
+  all.push({id:s.id, lesson:s.lesson, date:s.date, seconds:Math.round(s.seconds), turns:s.turns});
   if (!store.set('tb.sessions', JSON.stringify(all.slice(-100)))) status('Riwayat tidak bisa disimpan di browser ini.');
 }
 
@@ -373,14 +388,17 @@ $('typebtn').onclick = () => { $('typed').hidden = !$('typed').hidden; if (!$('t
 $('hintbtn').onclick = () => { if ($('hint').textContent) { $('hint').hidden = !$('hint').hidden; $('hint').scrollIntoView({block:'nearest'}); } };
 
 /* session */
-$('lesson').onclick = () => {
+document.querySelectorAll('[data-lesson]').forEach(b => b.onclick = () => start(b.dataset.lesson));
+function start(name){
+  const l = LESSONS[name];
   if (!store.get('ujiKey')) { settings(); return; }
-  session = {id:Date.now().toString(36), date:today(), seconds:0, turns:[]};
+  session = {id:Date.now().toString(36), lesson:name, date:today(), seconds:0, turns:[]};
   pending = null; lock(false); $('log').textContent = ''; status('Ketuk Bicara untuk menjawab');
   $('retry').hidden = true; $('typed').hidden = true;
-  $('hint').textContent = `Coba: "${OPENING.hint}"`; $('hint').hidden = true;
-  go('talk'); tutorSays(OPENING.en, OPENING.id); unlock(); speak(OPENING.en);
-};
+  $('title').textContent = l.title; $('pattern').textContent = l.pattern; $('usage').textContent = l.usage;
+  $('hint').textContent = `Coba: "${l.hint}"`; $('hint').hidden = true;
+  go('talk'); tutorSays(l.en, l.id); unlock(); speak(l.en);
+}
 function end(){
   const s = session;
   session = null; abort?.abort();
