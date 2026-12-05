@@ -116,7 +116,7 @@ const history_ = () => { try { const a = JSON.parse(store.get('tb.sessions') || 
 const today = (d = new Date()) => d.toLocaleDateString('en-CA', {timeZone:'Asia/Jakarta'});
 const OPENING = {en:'Hi there! What can I get for you?', id:'Hai! Mau pesan apa?', hint:"I'd like an iced tea, please."};
 
-let session = null, recorder = null, stream = null, timer = 0, recStart = 0, pending = null, busy = false, abort = null;
+let session = null, recorder = null, stream = null, timer = 0, recStart = 0, pending = null, busy = false, abort = null, wake = null;
 
 function go(id){
   document.querySelectorAll('main>section').forEach(s => s.hidden = s.id !== id);
@@ -244,7 +244,7 @@ async function ask(input, s){
   const part = typeof input === 'string' ? {text:input} : {inlineData:{mimeType:input.type.split(';')[0], data:base64(await input.arrayBuffer())}};
   const past = s.turns.slice(-5).flatMap(t => [{role:'user', parts:[{text:t.user}]}, {role:'model', parts:[{text:t.tutor}]}]);
   const model = encodeURIComponent(store.get('tb.model') || 'gemini-3.1-flash-lite');
-  const mine = abort = new AbortController(), wait = setTimeout(() => mine.abort(), 30000);
+  const mine = abort = new AbortController(), wait = setTimeout(() => mine.abort(), 180000);
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method:'POST', signal:mine.signal,
@@ -302,7 +302,8 @@ async function turn(){
 
 /* recording */
 function release(){
-  clearTimeout(timer);
+  clearInterval(timer);
+  wake?.release().catch(() => {}); wake = null;
   stream?.getTracks().forEach(t => t.stop()); stream = null;
   $('mic').textContent = 'Bicara'; $('mic').classList.remove('rec');
 }
@@ -317,17 +318,30 @@ $('mic').onclick = async () => {
     if (session !== s) { got.getTracks().forEach(t => t.stop()); return; }
     stream = got;
     const type = ['audio/mp4','audio/webm;codecs=opus','audio/webm'].find(t => MediaRecorder.isTypeSupported(t));
-    const rec = recorder = new MediaRecorder(stream, type ? {mimeType:type} : undefined), chunks = [];
-    rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    const rec = recorder = new MediaRecorder(stream, {...(type && {mimeType:type}), audioBitsPerSecond:32000}), chunks = [];
+    let size = 0;
+    rec.ondataavailable = e => {
+      if (!e.data.size) return;
+      chunks.push(e.data); size += e.data.size;
+      // Google rejects requests over 20 MB, and base64 adds a third.
+      if (size > 13e6 && rec.state === 'recording') {
+        rec.stop();
+        $('log').append(el('p','sm','Rekaman berhenti otomatis karena mencapai batas ukuran kiriman. Bagian yang terekam tetap dikirim.'));
+      }
+    };
     rec.onstop = () => {
       if (session !== s) return;
       release();
       pending = {input:new Blob(chunks, {type:rec.mimeType || type || 'audio/mp4'}), seconds:(Date.now()-recStart)/1000};
       turn();
     };
-    rec.start(); recStart = Date.now();
-    $('mic').textContent = 'Selesai'; $('mic').classList.add('rec'); status('Mendengarkan... maksimal 30 detik');
-    timer = setTimeout(() => rec.state === 'recording' && rec.stop(), 30000);
+    rec.start(5000); recStart = Date.now();
+    navigator.wakeLock?.request('screen').then(w => { rec.state === 'recording' ? wake = w : w.release(); }).catch(() => {});
+    $('mic').textContent = 'Selesai'; $('mic').classList.add('rec'); status('Mendengarkan 0:00. Ketuk Selesai jika sudah.');
+    timer = setInterval(() => {
+      const t = Math.floor((Date.now()-recStart)/1000);
+      status(`Mendengarkan ${Math.floor(t/60)}:${String(t%60).padStart(2,'0')}. Ketuk Selesai jika sudah.`);
+    }, 1000);
   } catch (e) {
     if (session !== s) return;
     release();
